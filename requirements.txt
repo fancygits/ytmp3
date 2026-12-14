@@ -1,0 +1,2 @@
+yt-dlp[default]
+mutagen>=1.47.0

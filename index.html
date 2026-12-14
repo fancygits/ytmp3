@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Add to music library</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f2; --card: #fff; --text: #1d1d1f; --muted: #6e6e73; --line: #deddd8;
+    --accent: #2f6fde; --ok: #1f8a4c; --warn: #b26a00; --bad: #c4352b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161617; --card: #222224; --text: #f2f2f2; --muted: #9c9ca1; --line: #38383b;
+            --accent: #5b93f5; --ok: #47b97a; --warn: #e0a040; --bad: #ef6b60; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 820px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .row { display: flex; gap: 8px; }
+  input { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px;
+          background: var(--bg); color: var(--text); font: inherit; }
+  input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button { padding: 9px 16px; border: 0; border-radius: 8px; background: var(--accent); color: #fff;
+           font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.plain { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .muted { color: var(--muted); }
+  .hidden { display: none !important; }
+  .video { display: flex; gap: 12px; align-items: center; }
+  .video img { width: 120px; aspect-ratio: 16/9; object-fit: cover; border-radius: 6px; }
+  .choices { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+  .choice { text-align: left; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+            font-weight: 400; padding: 8px 10px; white-space: normal; }
+  .choice.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .choice small { color: var(--muted); }
+  .layout { display: grid; grid-template-columns: 220px 1fr; gap: 20px; }
+  @media (max-width: 640px) { .layout, .fields { grid-template-columns: 1fr; } }
+  .cover { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; background: var(--bg);
+           border: 1px solid var(--line); }
+  .thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .thumbs img { width: 48px; height: 48px; object-fit: cover; border-radius: 4px; cursor: pointer;
+                border: 2px solid transparent; }
+  .thumbs img.selected { border-color: var(--accent); }
+  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .fields .wide { grid-column: 1 / -1; }
+  .pair { display: grid; grid-template-columns: 1fr auto 1fr; gap: 6px; align-items: center; }
+  .path { font-family: ui-monospace, Menlo, monospace; font-size: 13px; word-break: break-all;
+          padding: 10px; background: var(--bg); border-radius: 8px; margin: 6px 0; }
+  .badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 99px; margin-right: 6px;
+           border: 1px solid currentColor; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .actions { display: flex; gap: 8px; align-items: center; margin-top: 14px; }
+  .spinner { width: 16px; height: 16px; border: 2px solid var(--line); border-top-color: var(--accent);
+             border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; vertical-align: middle; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Add to music library</h1>
+
+  <form class="card row" id="lookup-form">
+    <input id="url" type="url" placeholder="Paste a YouTube or YouTube Music link" required autofocus>
+    <button id="lookup-button">Look up</button>
+  </form>
+  <p id="status" class="muted"></p>
+
+  <section id="details" class="hidden">
+    <div class="card">
+      <div class="video">
+        <img id="video-thumb" alt="">
+        <div><strong id="video-title"></strong><div class="muted" id="video-meta"></div></div>
+      </div>
+      <p id="warning" class="warn"></p>
+      <label>Pick the release this track should be filed under</label>
+      <div class="choices" id="choices"></div>
+    </div>
+
+    <form class="card" id="tag-form">
+      <div class="layout">
+        <div>
+          <img class="cover" id="cover-preview" alt="Cover art">
+          <div class="thumbs" id="thumbs"></div>
+          <label for="cover">Cover image URL</label>
+          <input id="cover" name="cover">
+        </div>
+        <div class="fields">
+          <div class="wide"><label for="title">Title</label><input id="title" name="title" required></div>
+          <div><label for="artist">Artist</label><input id="artist" name="artist" required list="artist-list"></div>
+          <div><label for="album_artist">Album artist</label><input id="album_artist" name="album_artist" list="artist-list"></div>
+          <div class="wide"><label for="album">Album</label><input id="album" name="album" required list="album-list"></div>
+          <div><label for="year">Year</label><input id="year" name="year" inputmode="numeric" pattern="\d{4}"></div>
+          <div><label for="genre">Genre</label><input id="genre" name="genre"></div>
+          <div><label>Track</label><div class="pair"><input name="track" inputmode="numeric" pattern="\d*"><span class="muted">of</span><input name="track_total" inputmode="numeric" pattern="\d*"></div></div>
+          <div><label>Disc</label><div class="pair"><input name="disc" inputmode="numeric" pattern="\d*"><span class="muted">of</span><input name="disc_total" inputmode="numeric" pattern="\d*"></div></div>
+        </div>
+      </div>
+      <datalist id="artist-list"></datalist>
+      <datalist id="album-list"></datalist>
+
+      <label style="margin-top:16px">Will be saved as</label>
+      <div class="path" id="path"></div>
+      <div id="badges"></div>
+
+      <div class="actions">
+        <button id="rip-button">Rip and add to library</button>
+        <span id="rip-status"></span>
+      </div>
+    </form>
+  </section>
+
+  <section id="done" class="card hidden">
+    <p class="ok"><strong>Added to library</strong></p>
+    <div class="path" id="done-path"></div>
+    <p class="muted">Plex picks it up when it notices the new folder, or on its nightly scan at the latest.</p>
+    <button class="plain" id="again">Add another</button>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const tagForm = $("tag-form");
+const FIELDS = ["title", "artist", "album_artist", "album", "year", "genre", "track", "track_total",
+                "disc", "disc_total", "cover"];
+let sourceUrl = "";
+
+async function api(path, body) {
+  const response = await fetch(path, body ? {method: "POST", body: JSON.stringify(body)} : {});
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+}
+
+function formValues() {
+  const values = Object.fromEntries(FIELDS.map((name) => [name, tagForm.elements[name].value.trim()]));
+  return {...values, url: sourceUrl};
+}
+
+function debounce(fn, ms) {
+  let timer;
+  return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
+}
+
+function fillDatalist(id, names) {
+  $(id).replaceChildren(...names.map((name) => Object.assign(document.createElement("option"), {value: name})));
+}
+
+const refreshPreview = debounce(async () => {
+  const values = formValues();
+  if (!values.title || !values.artist || !values.album) {
+    $("path").textContent = "Fill in title, artist and album";
+    $("badges").replaceChildren();
+    $("rip-button").disabled = true;
+    return;
+  }
+  const preview = await api("/api/preview", values);
+  $("path").textContent = preview.path;
+  const badge = (cls, text) => Object.assign(document.createElement("span"), {className: `badge ${cls}`, textContent: text});
+  $("badges").replaceChildren(
+    preview.artist_exists ? badge("ok", "existing artist folder") : badge("warn", "new artist folder"),
+    preview.album_exists ? badge("ok", "existing album folder") : badge("warn", "new album folder"),
+    ...(preview.file_exists ? [badge("bad", "file already exists")] : []));
+  $("rip-button").disabled = preview.file_exists;
+}, 250);
+
+const refreshAlbums = debounce(async () => {
+  const artist = tagForm.elements.album_artist.value.trim() || tagForm.elements.artist.value.trim();
+  fillDatalist("album-list", artist ? await api(`/api/albums?artist=${encodeURIComponent(artist)}`) : []);
+}, 300);
+
+function selectCover(url) {
+  tagForm.elements.cover.value = url;
+  $("cover-preview").src = url;
+  for (const thumb of $("thumbs").children) thumb.classList.toggle("selected", thumb.src === url);
+}
+
+function renderCovers(urls) {
+  $("thumbs").replaceChildren(...urls.map((url) => {
+    const thumb = Object.assign(document.createElement("img"), {src: url, alt: "", loading: "lazy"});
+    thumb.onclick = () => selectCover(url);
+    thumb.onerror = () => {  // Cover Art Archive has no art for some releases
+      thumb.remove();
+      if (tagForm.elements.cover.value === url) selectCover($("thumbs").firstElementChild?.src || "");
+    };
+    return thumb;
+  }));
+}
+
+function applyChoice(choice, button) {
+  for (const name of FIELDS) if (name in choice) tagForm.elements[name].value = choice[name];
+  selectCover(choice.cover);
+  for (const other of $("choices").children) other.classList.toggle("selected", other === button);
+  refreshAlbums();
+  refreshPreview();
+}
+
+function renderChoices(choices) {
+  $("choices").replaceChildren(...choices.map((choice) => {
+    const button = Object.assign(document.createElement("button"), {type: "button", className: "choice"});
+    const disc = Number(choice.disc_total) > 1 ? ` · disc ${choice.disc}/${choice.disc_total}` : "";
+    const track = choice.track ? `${disc} · track ${choice.track}${choice.track_total ? "/" + choice.track_total : ""}` : "";
+    button.innerHTML = "<strong></strong> <small></small><br><small></small>";
+    button.children[0].textContent = choice.album;
+    button.children[1].textContent = choice.year ? `(${choice.year})` : "";
+    button.children[3].textContent = `${choice.source} · ${choice.album_artist}${track}`;
+    button.onclick = () => applyChoice(choice, button);
+    return button;
+  }));
+  applyChoice(choices[0], $("choices").firstElementChild);
+}
+
+$("lookup-form").onsubmit = async (event) => {
+  event.preventDefault();
+  $("details").classList.add("hidden");
+  $("done").classList.add("hidden");
+  $("lookup-button").disabled = true;
+  $("status").innerHTML = '<span class="spinner"></span> Reading video details and searching MusicBrainz…';
+  try {
+    const result = await api(`/api/lookup?url=${encodeURIComponent($("url").value.trim())}`);
+    sourceUrl = result.url;
+    $("video-thumb").src = result.video.thumbnail;
+    $("video-title").textContent = result.video.title;
+    $("video-meta").textContent = `${result.video.channel} · ${result.video.duration_string}`;
+    $("warning").textContent = result.warning;
+    tagForm.elements.genre.value = result.genre;
+    renderCovers([...new Set(result.choices.map((choice) => choice.cover))]);
+    renderChoices(result.choices);
+    $("status").textContent = "";
+    $("details").classList.remove("hidden");
+  } catch (error) {
+    $("status").innerHTML = "";
+    $("status").append(Object.assign(document.createElement("span"), {className: "bad", textContent: error.message}));
+  } finally {
+    $("lookup-button").disabled = false;
+  }
+};
+
+$("url").addEventListener("paste", () => setTimeout(() => $("lookup-form").requestSubmit(), 0));
+tagForm.addEventListener("input", (event) => {
+  if (event.target.name === "cover") $("cover-preview").src = event.target.value;
+  if (["artist", "album_artist"].includes(event.target.name)) refreshAlbums();
+  refreshPreview();
+});
+
+tagForm.onsubmit = async (event) => {
+  event.preventDefault();
+  $("rip-button").disabled = true;
+  $("rip-status").innerHTML = '<span class="spinner"></span> Downloading, converting and tagging…';
+  try {
+    const result = await api("/api/rip", formValues());
+    $("details").classList.add("hidden");
+    $("done-path").textContent = result.path;
+    $("done").classList.remove("hidden");
+    $("rip-status").textContent = "";
+  } catch (error) {
+    $("rip-status").replaceChildren(Object.assign(document.createElement("span"), {className: "bad", textContent: error.message}));
+    $("rip-button").disabled = false;
+  }
+};
+
+$("again").onclick = () => {
+  $("done").classList.add("hidden");
+  $("url").value = "";
+  $("url").focus();
+};
+
+api("/api/artists").then((names) => fillDatalist("artist-list", names));
+</script>
+</body>
+</html>
