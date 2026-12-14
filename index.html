@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Add to music library</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.png">
+<meta name="theme-color" content="#2f6fde">
 <style>
   :root {
     color-scheme: light dark;
@@ -128,9 +131,11 @@ const tagForm = $("tag-form");
 const FIELDS = ["title", "artist", "album_artist", "album", "year", "genre", "track", "track_total",
                 "disc", "disc_total", "cover"];
 let sourceUrl = "";
+let edited = false;  // MusicBrainz results arrive later and must not overwrite the user's edits
+let currentYoutube = null;
 
 async function api(path, body) {
-  const response = await fetch(path, body ? {method: "POST", body: JSON.stringify(body)} : {});
+  const response = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || response.statusText);
   return data;
@@ -199,7 +204,7 @@ function applyChoice(choice, button) {
   refreshPreview();
 }
 
-function renderChoices(choices) {
+function renderChoices(choices, select) {
   $("choices").replaceChildren(...choices.map((choice) => {
     const button = Object.assign(document.createElement("button"), {type: "button", className: "choice"});
     const disc = Number(choice.disc_total) > 1 ? ` · disc ${choice.disc}/${choice.disc_total}` : "";
@@ -211,7 +216,25 @@ function renderChoices(choices) {
     button.onclick = () => applyChoice(choice, button);
     return button;
   }));
-  applyChoice(choices[0], $("choices").firstElementChild);
+  if (select) applyChoice(choices[0], $("choices").firstElementChild);
+}
+
+async function findMatches(youtube) {
+  $("warning").innerHTML = '<span class="spinner"></span> Searching MusicBrainz…';
+  const query = new URLSearchParams({title: youtube.title, artist: youtube.album_artist, album: youtube.album});
+  try {
+    const matches = await api(`/api/matches?${query}`);
+    if (youtube !== currentYoutube) return;  // a newer lookup replaced this one
+    $("warning").textContent = matches.length ? "" : "No MusicBrainz match; using the YouTube details.";
+    renderCovers([...new Set([...matches, youtube].map((choice) => choice.cover))]);
+    selectCover(tagForm.elements.cover.value);
+    renderChoices([...matches, youtube], matches.length && !edited);
+  } catch (error) {
+    if (youtube !== currentYoutube) return;
+    const retry = Object.assign(document.createElement("button"), {type: "button", className: "plain", textContent: "Try again"});
+    retry.onclick = () => findMatches(youtube);
+    $("warning").replaceChildren(`MusicBrainz didn't answer (${error.message}). Using the YouTube details. `, retry);
+  }
 }
 
 $("lookup-form").onsubmit = async (event) => {
@@ -219,19 +242,21 @@ $("lookup-form").onsubmit = async (event) => {
   $("details").classList.add("hidden");
   $("done").classList.add("hidden");
   $("lookup-button").disabled = true;
-  $("status").innerHTML = '<span class="spinner"></span> Reading video details and searching MusicBrainz…';
+  $("status").innerHTML = '<span class="spinner"></span> Reading video details…';
   try {
     const result = await api(`/api/lookup?url=${encodeURIComponent($("url").value.trim())}`);
     sourceUrl = result.url;
     $("video-thumb").src = result.video.thumbnail;
     $("video-title").textContent = result.video.title;
     $("video-meta").textContent = `${result.video.channel} · ${result.video.duration_string}`;
-    $("warning").textContent = result.warning;
     tagForm.elements.genre.value = result.genre;
-    renderCovers([...new Set(result.choices.map((choice) => choice.cover))]);
-    renderChoices(result.choices);
+    edited = false;
+    currentYoutube = result.youtube;
+    renderCovers([result.youtube.cover]);
+    renderChoices([result.youtube], true);
     $("status").textContent = "";
     $("details").classList.remove("hidden");
+    findMatches(result.youtube);
   } catch (error) {
     $("status").innerHTML = "";
     $("status").append(Object.assign(document.createElement("span"), {className: "bad", textContent: error.message}));
@@ -242,6 +267,7 @@ $("lookup-form").onsubmit = async (event) => {
 
 $("url").addEventListener("paste", () => setTimeout(() => $("lookup-form").requestSubmit(), 0));
 tagForm.addEventListener("input", (event) => {
+  edited = true;
   if (event.target.name === "cover") $("cover-preview").src = event.target.value;
   if (["artist", "album_artist"].includes(event.target.name)) refreshAlbums();
   refreshPreview();
@@ -270,6 +296,15 @@ $("again").onclick = () => {
 };
 
 api("/api/artists").then((names) => fillDatalist("artist-list", names));
+
+// A link shared from another app arrives as ?url=, or inside ?text= (the YouTube app uses text)
+const shared = new URLSearchParams(location.search);
+const sharedLink = `${shared.get("url") || ""} ${shared.get("text") || ""}`.match(/https?:\/\/\S+/);
+if (sharedLink) {
+  history.replaceState(null, "", "/");
+  $("url").value = sharedLink[0];
+  $("lookup-form").requestSubmit();
+}
 </script>
 </body>
 </html>

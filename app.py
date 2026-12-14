@@ -1,10 +1,11 @@
 """Web form that rips a YouTube video to a tagged mp3 and files it in the music library."""
 
+import ipaddress
 import json
 import re
 import shutil
+import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -21,7 +22,19 @@ from mutagen.id3 import APIC, COMM, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TPO
 MUSIC_ROOT = Path("/music")
 PORT = 8085
 USER_AGENT = "ytmp3/0.1 ( https://musicbrainz.org/doc/MusicBrainz_API )"
-INDEX_HTML = (Path(__file__).parent / "index.html").read_bytes()
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
+MAX_SECONDS = 20 * 60
+MAX_COVER_BYTES = 10_000_000
+MAX_BODY_BYTES = 64_000
+RIP_LOCK = threading.Lock()  # One rip at a time, so the exists check and the write can't race
+STATIC_FILES = {
+    path: ((Path(__file__).parent / name).read_bytes(), content_type)
+    for path, name, content_type in [
+        ("/", "index.html", "text/html; charset=utf-8"),
+        ("/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json"),
+        ("/icon.png", "icon.png", "image/png"),
+    ]
+}
 
 # Bracketed video-title noise like "(Official Video)" or "[Lyrics]"
 TITLE_NOISE = re.compile(
@@ -30,17 +43,23 @@ TITLE_NOISE = re.compile(
 FEATURING = re.compile(r"\s+(feat\.?|ft\.?|featuring)\s+.*$", re.I)
 
 
-def yt_dlp(*args):
-    return subprocess.run(["yt-dlp", "--no-playlist", "--quiet", "--no-warnings", *args],
-                          check=True, capture_output=True, text=True).stdout
+def youtube_url(url):
+    # Only single-video YouTube links reach yt-dlp, so a pasted value can't become an option, fetch another
+    # site, or make yt-dlp walk a whole playlist or channel
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or parts.hostname not in YOUTUBE_HOSTS:
+        raise ValueError("Paste a YouTube or YouTube Music link")
+    single_video = (len(parts.path) > 1 if parts.hostname == "youtu.be"
+                    else parts.path == "/watch" and "v" in urllib.parse.parse_qs(parts.query)
+                    or re.fullmatch(r"/(shorts|live|embed)/[\w-]+", parts.path))
+    if not single_video:
+        raise ValueError("Paste a link to a single video, not a playlist or channel")
+    return url
 
 
-def upgrade_yt_dlp_daily():
-    # YouTube changes often; the CLI is run per request so an upgrade applies without a restart
-    while True:
-        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
-                        "--upgrade", "yt-dlp[default]"])
-        time.sleep(24 * 60 * 60)
+def yt_dlp(*options, url, timeout):
+    return subprocess.run(["yt-dlp", "--no-playlist", "--quiet", "--no-warnings", *options, "--", youtube_url(url)],
+                          check=True, capture_output=True, text=True, timeout=timeout).stdout
 
 
 def credit(artist_credit):
@@ -48,20 +67,20 @@ def credit(artist_credit):
 
 
 def from_youtube(info):
+    channel = info.get("channel") or info.get("uploader") or ""
     if info.get("track"):
         title = info["track"]
-        artist = ", ".join(info.get("artists") or []) or info.get("artist") or info["channel"]
+        artist = ", ".join(info.get("artists") or []) or info.get("artist") or channel
         album_artist = (info.get("album_artists") or info.get("artists") or [artist])[0]
     else:
         parts = re.split(r"\s+[-–—]\s+", TITLE_NOISE.sub("", info["title"]).strip(), maxsplit=1)
-        artist, title = parts if len(parts) == 2 else (
-            info["channel"].removesuffix(" - Topic").removesuffix("VEVO"), parts[0])
+        artist, title = parts if len(parts) == 2 else (channel.removesuffix(" - Topic").removesuffix("VEVO"), parts[0])
         album_artist = FEATURING.sub("", artist)
     year = info.get("release_year") or (info.get("release_date") or info.get("upload_date") or "")[:4]
     return {"source": "YouTube", "title": title, "artist": artist, "album_artist": album_artist,
             "album": info.get("album") or f"{title} - Single", "year": str(year or ""),
             "track": str(info.get("track_number") or 1), "track_total": "" if info.get("album") else "1",
-            "disc": "1", "disc_total": "1", "cover": info["thumbnail"]}
+            "disc": "1", "disc_total": "1", "cover": info.get("thumbnail") or ""}
 
 
 def release_rank(recording, release, youtube_album):
@@ -81,15 +100,15 @@ def musicbrainz_matches(title, artist, youtube_album):
     request = urllib.request.Request(
         "https://musicbrainz.org/ws/2/recording?" + urllib.parse.urlencode({"query": query, "fmt": "json", "limit": 100}),
         headers={"User-Agent": USER_AGENT})
-    for attempt in range(6):  # MusicBrainz often answers 503 when busy; it allows about one request a second
+    for attempt in range(3):  # MusicBrainz is often slow or answers 503 when busy; it allows one request a second
         try:
             with urllib.request.urlopen(request, timeout=15) as response:
                 recordings = json.load(response)["recordings"]
             break
-        except urllib.error.HTTPError as error:
-            if error.code != 503 or attempt == 5:
+        except (urllib.error.URLError, TimeoutError) as error:
+            if getattr(error, "code", 503) != 503 or attempt == 2:
                 raise
-            time.sleep(1.2)
+            time.sleep(1.5)
     candidates = [
         (recording, release)
         for recording in recordings
@@ -127,15 +146,24 @@ def existing_name(parent, name):
 
 
 def safe_name(name):
-    return re.sub(r'[\\/:*?"<>|]', "_", " ".join(name.split())).rstrip(". ")
+    # NTFS-safe, never hidden or empty, and well under the 255-character name limit
+    return re.sub(r'[\\/:*?"<>|]', "_", " ".join(name.split()))[:150].strip(". ") or "Unknown"
+
+
+def whole_number(form, field):
+    value = form[field].strip()
+    if value and not re.fullmatch(r"[0-9]{1,4}", value):
+        raise ValueError(f"{field.replace('_', ' ').capitalize()} must be a whole number")
+    return int(value or 0)
 
 
 def destination(form):
+    numbers = {field: whole_number(form, field) for field in ("track", "track_total", "disc", "disc_total")}
+    track, disc = numbers["track"], numbers["disc"] or 1
+    multi_disc = disc > 1 or numbers["disc_total"] > 1
+    prefix = (f"{disc}-{track:02d} " if multi_disc else f"{track:02d} ") if track else ""
     artist_dir = MUSIC_ROOT / existing_name(MUSIC_ROOT, safe_name(form["album_artist"] or form["artist"]))
     album_dir = artist_dir / existing_name(artist_dir, safe_name(form["album"]))
-    track, disc = int(form["track"] or 0), int(form["disc"] or 1)
-    multi_disc = disc > 1 or int(form["disc_total"] or 1) > 1
-    prefix = (f"{disc}-{track:02d} " if multi_disc else f"{track:02d} ") if track else ""
     return album_dir / f"{safe_name(prefix + form['title'])}.mp3"
 
 
@@ -153,16 +181,11 @@ def library_genre(artist):
 
 
 def lookup(url):
-    info = json.loads(yt_dlp("--dump-single-json", url))
+    info = json.loads(yt_dlp("--dump-single-json", url=url, timeout=60))
+    if (info.get("duration") or 0) > MAX_SECONDS:
+        raise ValueError(f"Videos over {MAX_SECONDS // 60} minutes aren't supported")
     youtube = from_youtube(info)
-    try:
-        matches = musicbrainz_matches(youtube["title"], youtube["album_artist"], info.get("album") or "")
-        warning = "" if matches else "No MusicBrainz match; using YouTube details."
-    except Exception as error:
-        matches, warning = [], f"MusicBrainz lookup failed ({error}); using YouTube details."
-    choices = [*matches, youtube]
-    return {"url": info["webpage_url"], "warning": warning, "choices": choices,
-            "genre": library_genre(choices[0]["album_artist"]),
+    return {"url": info["webpage_url"], "youtube": youtube, "genre": library_genre(youtube["album_artist"]),
             "video": {key: info.get(key) for key in ("title", "channel", "duration_string", "thumbnail")}}
 
 
@@ -172,17 +195,52 @@ def preview(form):
             "album_exists": path.parent.is_dir(), "file_exists": path.exists()}
 
 
-def cover_jpeg(url, workdir):
-    source, cropped = workdir / "cover-source", workdir / "cover.jpg"
+def check_public_https(url):
+    # Covers come from the internet only, never from the LAN or the Docker network
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise ValueError("The cover must be an https link")
+    try:
+        addresses = socket.getaddrinfo(parts.hostname, 443)
+    except socket.gaierror as error:
+        raise ValueError(f"Couldn't find the cover image's server ({error})") from error
+    if not all(ipaddress.ip_address(address[4][0]).is_global for address in addresses):
+        raise ValueError("The cover link points to a private address")
+
+
+class PublicRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        check_public_https(newurl)
+        return super().redirect_request(request, fp, code, msg, headers, newurl)
+
+
+def image_demuxer(data):
+    # Name the format so ffmpeg reads the download only as an image, never as a playlist or other media
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpeg_pipe"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png_pipe"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp_pipe"
+    raise ValueError("The cover must be a JPEG, PNG or WebP image")
+
+
+def cover_jpeg(url):
+    check_public_https(url)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            source.write_bytes(response.read())
-    except urllib.error.URLError as error:
-        raise RuntimeError(f"Couldn't download the cover image ({error})") from error
-    subprocess.run(["ffmpeg", "-v", "error", "-i", source, "-vf", "crop='min(iw,ih)':'min(iw,ih)'",
-                    "-frames:v", "1", "-q:v", "2", cropped], check=True, capture_output=True, text=True)
-    return cropped.read_bytes()
+        with urllib.request.build_opener(PublicRedirects).open(request, timeout=15) as response:
+            data = response.read(MAX_COVER_BYTES + 1)
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise ValueError(f"Couldn't download the cover image ({error})") from error
+    if len(data) > MAX_COVER_BYTES:
+        raise ValueError(f"The cover image is over {MAX_COVER_BYTES // 1_000_000} MB")
+    try:
+        return subprocess.run(["ffmpeg", "-v", "error", "-f", image_demuxer(data), "-i", "pipe:0",
+                               "-vf", "crop='min(iw,ih)':'min(iw,ih)'", "-frames:v", "1", "-q:v", "2",
+                               "-f", "mjpeg", "pipe:1"], input=data, check=True, capture_output=True).stdout
+    except subprocess.CalledProcessError as error:
+        raise ValueError("Couldn't read the cover image") from error
 
 
 def number_pair(number, total):
@@ -207,17 +265,28 @@ def write_tags(mp3, form, cover):
 
 
 def rip(form):
+    youtube_url(form["url"])
     path = destination(form)
-    if path.exists():
-        raise FileExistsError(f"{path} already exists")
-    with tempfile.TemporaryDirectory() as tmp:
-        workdir = Path(tmp)
-        yt_dlp("--format", "bestaudio/best", "--extract-audio", "--audio-format", "mp3",
-               "--audio-quality", "0", "--output", str(workdir / "audio.%(ext)s"), form["url"])
-        mp3 = workdir / "audio.mp3"
-        write_tags(mp3, form, cover_jpeg(form["cover"], workdir) if form["cover"] else None)
+    if form["year"] and not re.fullmatch(r"[0-9]{4}", form["year"]):
+        raise ValueError("Year must be four digits")
+    with RIP_LOCK, tempfile.TemporaryDirectory() as tmp:
+        if path.exists():
+            raise FileExistsError(f"{path} already exists")
+        cover = cover_jpeg(form["cover"]) if form["cover"] else None
+        mp3 = Path(tmp, "audio.mp3")
+        yt_dlp("--format", "bestaudio/best", "--max-filesize", "200M", "--match-filter", f"duration<={MAX_SECONDS}",
+               "--extract-audio", "--audio-format", "mp3", "--audio-quality", "0",
+               "--output", str(Path(tmp, "audio.%(ext)s")), url=form["url"], timeout=600)
+        if not mp3.exists():  # yt-dlp skips, without failing, videos over the length or size limits
+            raise ValueError(f"Nothing was downloaded. Videos must be under {MAX_SECONDS // 60} minutes and 200 MB.")
+        write_tags(mp3, form, cover)
         path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(mp3, path)  # copyfile, not move: the NTFS library can't take copied permissions
+        partial = path.with_name(f".{path.name}.part")  # hidden from Plex until complete
+        try:
+            shutil.copyfile(mp3, partial)  # copyfile, not move: the NTFS library can't take copied permissions
+            partial.rename(path)
+        finally:
+            partial.unlink(missing_ok=True)
     return {"path": str(path)}
 
 
@@ -236,31 +305,56 @@ class Handler(BaseHTTPRequestHandler):
         query = dict(urllib.parse.parse_qsl(url.query))
         routes = {
             "/api/lookup": lambda: lookup(query["url"]),
+            "/api/matches": lambda: musicbrainz_matches(query["title"], query["artist"], query["album"]),
             "/api/artists": artist_names,
             "/api/albums": lambda: album_names(query["artist"]),
         }
-        if url.path == "/":
-            self.respond(200, INDEX_HTML, "text/html; charset=utf-8")
+        if not self.trusted(api=url.path in routes):
+            self.respond(403, b"Forbidden", "text/plain")
+        elif url.path in STATIC_FILES:
+            self.respond(200, *STATIC_FILES[url.path])
         elif url.path in routes:
             self.respond_json(routes[url.path])
         else:
             self.respond(404, b"Not found", "text/plain")
 
     def do_POST(self):
-        form = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         routes = {"/api/preview": preview, "/api/rip": rip}
-        if self.path in routes:
-            self.respond_json(lambda: routes[self.path](form))
-        else:
+        length = int(self.headers.get("Content-Length") or 0)
+        content_type = self.headers.get("Content-Type", "").split(";")[0].strip()
+        if self.path not in routes:
             self.respond(404, b"Not found", "text/plain")
+        elif not self.trusted(api=True) or content_type != "application/json":
+            self.respond(403, b"Forbidden", "text/plain")
+        elif length > MAX_BODY_BYTES:
+            self.respond(413, b"Request too large", "text/plain")
+        else:
+            self.respond_json(lambda: routes[self.path](json.loads(self.rfile.read(length))))
+
+    def trusted(self, api):
+        # Only requests addressed to an IP or localhost, which stops DNS rebinding,
+        # and for the API only same-origin calls, which stops other web pages from using it
+        host_header = self.headers.get("Host", "")
+        host = urllib.parse.urlsplit(f"//{host_header}").hostname or ""
+        if host != "localhost":
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                return False
+        return not api or (self.headers.get("Sec-Fetch-Site") in (None, "same-origin", "none")
+                           and self.headers.get("Origin") in (None, f"http://{host_header}"))
 
     def respond_json(self, handler):
         try:
             status, body = 200, handler()
         except FileExistsError as error:
             status, body = 409, {"error": str(error)}
+        except ValueError as error:
+            status, body = 400, {"error": str(error)}
         except subprocess.CalledProcessError as error:
             status, body = 502, {"error": error.stderr.strip() or str(error)}
+        except subprocess.TimeoutExpired:
+            status, body = 504, {"error": "YouTube took too long to answer"}
         except Exception as error:
             traceback.print_exc()
             status, body = 500, {"error": f"{type(error).__name__}: {error}"}
@@ -275,6 +369,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    threading.Thread(target=upgrade_yt_dlp_daily, daemon=True).start()
     print(f"Listening on :{PORT}, library at {MUSIC_ROOT}", flush=True)
     ThreadingHTTPServer(("", PORT), Handler).serve_forever()

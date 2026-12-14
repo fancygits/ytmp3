@@ -1,6 +1,7 @@
   ytmp3:
     build: ./ytmp3
     container_name: ytmp3
+    mem_limit: 512m
     volumes:
       - /mnt/media2/Music:/music
     ports:

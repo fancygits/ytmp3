@@ -1,0 +1,9 @@
+{
+  "name": "Add to music library",
+  "short_name": "Add music",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#161617",
+  "theme_color": "#2f6fde",
+  "icons": [{"src": "/icon.png", "sizes": "192x192 512x512", "type": "image/png", "purpose": "any maskable"}]
+}
