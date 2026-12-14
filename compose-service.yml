@@ -1,0 +1,8 @@
+  ytmp3:
+    build: ./ytmp3
+    container_name: ytmp3
+    volumes:
+      - /mnt/media2/Music:/music
+    ports:
+      - 8085:8085
+    restart: unless-stopped

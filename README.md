@@ -15,20 +15,15 @@ Paste a link and it reads the video details, looks the track up on MusicBrainz, 
 
 Mount the library at `/music`. The form listens on port 8085.
 
-## Compose service
+## Deploy
 
-```yaml
-  ytmp3:
-    build: ./ytmp3
-    container_name: ytmp3
-    volumes:
-      - /mnt/media2/Music:/music
-    ports:
-      - 8085:8085
-    restart: unless-stopped
+[compose-service.yml](compose-service.yml) is the service entry for the stack's `docker-compose.yml`, indented to sit under `services:`. The container runs as uid 1000, matching the stack's `PUID=1000`.
+
+To update, pull and rebuild from the compose folder:
+
+```bash
+cd /opt/compose/ytmp3 && git pull && cd .. && docker compose up -d --build ytmp3
 ```
-
-The container runs as uid 1000, matching the stack's `PUID=1000`.
 
 ## Local test
 
