@@ -18,8 +18,10 @@ from pathlib import Path
 
 import mutagen
 from mutagen.id3 import APIC, COMM, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK
+from yt_dlp.version import __version__ as YT_DLP_VERSION
 
 MUSIC_ROOT = Path("/music")
+VERSION = (Path(__file__).parent / "version").read_text().strip()  # commit hash written by the Docker build
 PORT = 8085
 USER_AGENT = "ytmp3/0.1 ( https://musicbrainz.org/doc/MusicBrainz_API )"
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
@@ -320,6 +322,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/matches": lambda: musicbrainz_matches(query["title"], query["artist"], query["album"]),
             "/api/artists": artist_names,
             "/api/albums": lambda: album_names(query["artist"]),
+            "/api/version": lambda: {"app": VERSION, "yt_dlp": YT_DLP_VERSION},
         }
         if not self.trusted(api=url.path in routes):
             self.respond(403, b"Forbidden", "text/plain")

@@ -61,6 +61,8 @@
   .spinner { width: 16px; height: 16px; border: 2px solid var(--line); border-top-color: var(--accent);
              border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; vertical-align: middle; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  footer { font-size: 12px; text-align: center; }
+  footer a { color: inherit; }
 </style>
 </head>
 <body>
@@ -127,6 +129,11 @@
     <p class="muted">Plex picks it up when it notices the new folder, or on its nightly scan at the latest.</p>
     <button class="plain" id="again">Add another</button>
   </section>
+
+  <footer class="muted">
+    ytmp3 <a id="app-version"></a> · yt-dlp <span id="yt-dlp-version"></span> ·
+    <a href="https://github.com/fancygits/ytmp3">GitHub</a>
+  </footer>
 </main>
 
 <script>
@@ -307,6 +314,10 @@ $("again").onclick = $("clear-url").onclick = () => {
 };
 
 api("/api/artists").then((names) => fillDatalist("artist-list", names));
+api("/api/version").then((version) => {
+  Object.assign($("app-version"), {textContent: version.app, href: `https://github.com/fancygits/ytmp3/commit/${version.app}`});
+  $("yt-dlp-version").textContent = version.yt_dlp;
+});
 
 // A link shared from another app arrives as ?url=, or inside ?text= (the YouTube app uses text)
 const shared = new URLSearchParams(location.search);
