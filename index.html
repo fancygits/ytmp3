@@ -70,6 +70,7 @@
   <form class="card row" id="lookup-form">
     <input id="url" type="url" placeholder="Paste a YouTube or YouTube Music link" required autofocus>
     <button id="lookup-button">Look up</button>
+    <button type="button" class="plain" id="clear-url">Clear</button>
   </form>
   <p id="status" class="muted"></p>
 
@@ -82,6 +83,9 @@
       <p id="warning" class="warn"></p>
       <label>Pick the release this track should be filed under</label>
       <div class="choices" id="choices"></div>
+      <div class="actions">
+        <button type="button" class="plain" id="search-button">Search MusicBrainz for the tags below</button>
+      </div>
     </div>
 
     <form class="card" id="tag-form">
@@ -133,6 +137,7 @@ const FIELDS = ["title", "artist", "album_artist", "album", "year", "genre", "tr
 let sourceUrl = "";
 let edited = false;  // MusicBrainz results arrive later and must not overwrite the user's edits
 let currentYoutube = null;
+let search = 0;  // only the latest MusicBrainz search may fill in its results
 
 async function api(path, body) {
   const response = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
@@ -219,20 +224,22 @@ function renderChoices(choices, select) {
   if (select) applyChoice(choices[0], $("choices").firstElementChild);
 }
 
-async function findMatches(youtube) {
+// A search the user asked for fills in the best match even after edits; the background one doesn't
+async function findMatches(tags, requested) {
+  const id = ++search;
   $("warning").innerHTML = '<span class="spinner"></span> Searching MusicBrainz…';
-  const query = new URLSearchParams({title: youtube.title, artist: youtube.album_artist, album: youtube.album});
+  const query = new URLSearchParams({title: tags.title, artist: tags.album_artist || tags.artist, album: tags.album});
   try {
     const matches = await api(`/api/matches?${query}`);
-    if (youtube !== currentYoutube) return;  // a newer lookup replaced this one
+    if (id !== search) return;  // a newer lookup or search replaced this one
     $("warning").textContent = matches.length ? "" : "No MusicBrainz match; using the YouTube details.";
-    renderCovers([...new Set([...matches, youtube].map((choice) => choice.cover))]);
+    renderCovers([...new Set([...matches, currentYoutube].map((choice) => choice.cover))]);
     selectCover(tagForm.elements.cover.value);
-    renderChoices([...matches, youtube], matches.length && !edited);
+    renderChoices([...matches, currentYoutube], matches.length && (requested || !edited));
   } catch (error) {
-    if (youtube !== currentYoutube) return;
+    if (id !== search) return;
     const retry = Object.assign(document.createElement("button"), {type: "button", className: "plain", textContent: "Try again"});
-    retry.onclick = () => findMatches(youtube);
+    retry.onclick = () => findMatches(tags, requested);
     $("warning").replaceChildren(`MusicBrainz didn't answer (${error.message}). Using the YouTube details. `, retry);
   }
 }
@@ -256,7 +263,7 @@ $("lookup-form").onsubmit = async (event) => {
     renderChoices([result.youtube], true);
     $("status").textContent = "";
     $("details").classList.remove("hidden");
-    findMatches(result.youtube);
+    findMatches(result.youtube, false);
   } catch (error) {
     $("status").innerHTML = "";
     $("status").append(Object.assign(document.createElement("span"), {className: "bad", textContent: error.message}));
@@ -289,8 +296,12 @@ tagForm.onsubmit = async (event) => {
   }
 };
 
-$("again").onclick = () => {
+$("search-button").onclick = () => findMatches(formValues(), true);
+
+$("again").onclick = $("clear-url").onclick = () => {
+  $("details").classList.add("hidden");
   $("done").classList.add("hidden");
+  $("status").textContent = "";
   $("url").value = "";
   $("url").focus();
 };

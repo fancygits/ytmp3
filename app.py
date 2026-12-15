@@ -41,6 +41,8 @@ TITLE_NOISE = re.compile(
     r"\s*[\(\[][^\)\]]*\b(official|lyrics?|audio|video|visuali[sz]er|hd|hq|4k)\b[^\)\]]*[\)\]]", re.I
 )
 FEATURING = re.compile(r"\s+(feat\.?|ft\.?|featuring)\s+.*$", re.I)
+# Channel-name endings like "EminemMusic", "TaylorSwiftVEVO" or "Drake - Topic"
+CHANNEL_SUFFIX = re.compile(r"(\s*(- Topic|VEVO|Official|Music))+$")
 
 
 def youtube_url(url):
@@ -66,6 +68,14 @@ def credit(artist_credit):
     return "".join(c["name"] + c.get("joinphrase", "") for c in artist_credit)
 
 
+def channel_artist(channel):
+    # Prefer an existing artist folder that matches ignoring case, spaces and punctuation, so "TaylorSwiftVEVO"
+    # becomes "Taylor Swift"
+    name = CHANNEL_SUFFIX.sub("", channel)
+    key = lambda text: re.sub(r"[\W_]", "", text).casefold()
+    return next((folder for folder in artist_names() if key(folder) == key(name)), name)
+
+
 def from_youtube(info):
     channel = info.get("channel") or info.get("uploader") or ""
     if info.get("track"):
@@ -74,7 +84,7 @@ def from_youtube(info):
         album_artist = (info.get("album_artists") or info.get("artists") or [artist])[0]
     else:
         parts = re.split(r"\s+[-–—]\s+", TITLE_NOISE.sub("", info["title"]).strip(), maxsplit=1)
-        artist, title = parts if len(parts) == 2 else (channel.removesuffix(" - Topic").removesuffix("VEVO"), parts[0])
+        artist, title = parts if len(parts) == 2 else (channel_artist(channel), parts[0])
         album_artist = FEATURING.sub("", artist)
     year = info.get("release_year") or (info.get("release_date") or info.get("upload_date") or "")[:4]
     return {"source": "YouTube", "title": title, "artist": artist, "album_artist": album_artist,
@@ -83,14 +93,16 @@ def from_youtube(info):
             "disc": "1", "disc_total": "1", "cover": info.get("thumbnail") or ""}
 
 
-def release_rank(recording, release, youtube_album):
-    # Prefer the album YouTube named, then the artist's own earliest official album, single or EP
+def release_rank(recording, release, artist, youtube_album):
+    # Prefer the exact artist searched for, then the album YouTube named, then the artist's own earliest official
+    # album, single or EP. Lead artists are compared, so a featured artist doesn't make an album look like a compilation.
     group = release["release-group"]
+    lead = recording["artist-credit"][0]
     type_rank = {"Album": 0, "EP": 1, "Single": 2}.get(group.get("primary-type"), 3)
-    compilation = bool(group.get("secondary-types")) or credit(
-        release.get("artist-credit") or recording["artist-credit"]) != credit(recording["artist-credit"])
-    return (release["title"].casefold() != youtube_album.casefold(), release.get("status") != "Official",
-            compilation, type_rank, release.get("date") or "9999")
+    compilation = bool(group.get("secondary-types")) or (
+        (release.get("artist-credit") or recording["artist-credit"])[0]["artist"]["id"] != lead["artist"]["id"])
+    return (lead["name"].casefold() != artist.casefold(), release["title"].casefold() != youtube_album.casefold(),
+            release.get("status") != "Official", compilation, type_rank, release.get("date") or "9999")
 
 
 def musicbrainz_matches(title, artist, youtube_album):
@@ -115,7 +127,7 @@ def musicbrainz_matches(title, artist, youtube_album):
         if recording["score"] >= 90
         for release in recording.get("releases", [])
     ]
-    candidates.sort(key=lambda pair: release_rank(*pair, youtube_album))
+    candidates.sort(key=lambda pair: release_rank(*pair, artist, youtube_album))
     matches, seen_groups = [], set()
     for recording, release in candidates:
         group = release["release-group"]

@@ -7,7 +7,8 @@ Paste or share a link and it reads the video details, prefills title, artists, a
 ## How it works
 
 - **yt-dlp** reads the video and downloads the audio. Rebuild the image to update it.
-- **MusicBrainz** supplies release candidates. The artist's own earliest official album comes first, then EPs and singles, then compilations. The YouTube details are always the last choice. If MusicBrainz is busy, the form keeps the YouTube details and offers to try again. Choices that arrive after you've edited the form never overwrite your edits.
+- **The artist** comes from the video title (`Artist - Title`) or YouTube's music details. Failing both, it's the channel name with `Music`, `VEVO`, `Official` or ` - Topic` removed, matched to an existing artist folder ignoring case and spaces, so `TaylorSwiftVEVO` becomes `Taylor Swift`.
+- **MusicBrainz** supplies release candidates. Releases by the exact artist come first, then the artist's own earliest official album, then EPs and singles, then compilations. A featured artist doesn't make an album count as a compilation. The YouTube details are always the last choice. If MusicBrainz is busy, the form keeps the YouTube details and offers to try again. Choices that arrive after you've edited the form never overwrite your edits. To search again with what's in the form, for example after fixing the artist, press **Search MusicBrainz for the tags below**, which fills in the best match.
 - **Library folders** are matched ignoring case, so new tracks join existing artist and album folders. `/ \ : * ? " < > |` become `_`, and names are capped at 150 characters.
 - **It never overwrites.** Rips run one at a time and write to a hidden temporary file first. If the file already exists, the rip is refused.
 
